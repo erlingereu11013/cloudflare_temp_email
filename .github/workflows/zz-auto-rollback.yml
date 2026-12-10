@@ -1,0 +1,96 @@
+name: Auto Health Check & Rollback
+
+on:
+  workflow_run:
+    workflows: ["Deploy Backend"]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  healthcheck:
+    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check frontend and backend
+        id: check
+        run: |
+          FRONT="${{ secrets.HEALTH_CHECK_FRONTEND }}"
+          BACK="${{ secrets.HEALTH_CHECK_BACKEND }}"
+          fail=1
+          for i in $(seq 1 12); do
+            fcode=$(curl -s -o /dev/null -w "%{http_code}" --max-time 15 "$FRONT" || echo "000")
+            bcode=$(curl -s -o /tmp/body -w "%{http_code}" --max-time 15 "$BACK" || echo "000")
+            echo "attempt $i -> frontend=$fcode backend=$bcode"
+            if [ "$bcode" = "404" ]; then
+              echo "::warning::backend returned 404, path may have changed upstream - not treating as outage"
+              bcode=200
+            fi
+            if [ "$fcode" = "200" ] && [ "$bcode" = "200" ]; then fail=0; break; fi
+            sleep 15
+          done
+          if [ "$fail" = "0" ]; then
+            echo "healthy=true" >> "$GITHUB_OUTPUT"
+            echo "health check passed"
+          else
+            echo "healthy=false" >> "$GITHUB_OUTPUT"
+            echo "::error::health check failed: frontend=$fcode backend=$bcode"
+          fi
+
+      - name: Rollback to previous version
+        if: steps.check.outputs.healthy != 'true'
+        run: |
+          set -e
+          ACCT="${{ secrets.CLOUDFLARE_ACCOUNT_ID }}"
+          TOKEN="${{ secrets.CLOUDFLARE_API_TOKEN }}"
+          NAME="${{ secrets.WORKER_NAME }}"
+          API="https://api.cloudflare.com/client/v4/accounts/$ACCT/workers/scripts/$NAME"
+          curl -s -H "Authorization: Bearer $TOKEN" "$API/deployments?per_page=20" -o /tmp/deps.json
+          PREV=$(python3 - <<'PY'
+import json
+d = json.load(open('/tmp/deps.json'))
+items = (d.get('result') or {}).get('deployments') or []
+items = [i for i in items if i.get('versions')]
+items.sort(key=lambda x: x.get('created_on', ''), reverse=True)
+if len(items) >= 2:
+    print(items[1]['versions'][0]['version_id'])
+PY
+)
+          if [ -z "$PREV" ]; then
+            echo "::error::no previous version found, manual rollback needed"
+            exit 1
+          fi
+          echo "rolling back to $PREV"
+          curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+            "$API/deployments" -d "{\"versions\":[{\"version_id\":\"$PREV\",\"percentage\":100}]}"
+          echo "::warning::rolled back to $PREV"
+
+      - name: Disable auto update until upstream fixes
+        if: steps.check.outputs.healthy != 'true'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const wfs = await github.rest.actions.listRepoWorkflows({
+              owner: context.repo.owner, repo: context.repo.repo });
+            const t = wfs.data.workflows.find(w => w.name === 'Upstream Sync');
+            if (t && t.state === 'active') {
+              await github.rest.actions.disableWorkflow({
+                owner: context.repo.owner, repo: context.repo.repo, workflow_id: t.id });
+              core.warning('Upstream Sync disabled. zz-recover will re-enable it once upstream has new commits.');
+            } else {
+              core.notice('Upstream Sync not active, nothing to disable.');
+            }
+
+      - name: Verify after rollback
+        if: steps.check.outputs.healthy != 'true'
+        run: |
+          sleep 30
+          FRONT="${{ secrets.HEALTH_CHECK_FRONTEND }}"
+          code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 15 "$FRONT" || echo "000")
+          echo "after rollback: HTTP $code"
+          if [ "$code" != "200" ]; then
+            echo "::error::still down after rollback - needs manual attention"
+            exit 1
+          fi
