@@ -1,4 +1,4 @@
-name: Auto Health Check & Rollback
+name: Auto Health Check and Rollback
 
 on:
   workflow_run:
@@ -48,23 +48,13 @@ jobs:
           NAME="${{ secrets.WORKER_NAME }}"
           API="https://api.cloudflare.com/client/v4/accounts/$ACCT/workers/scripts/$NAME"
           curl -s -H "Authorization: Bearer $TOKEN" "$API/deployments?per_page=20" -o /tmp/deps.json
-          PREV=$(python3 - <<'PY'
-import json
-d = json.load(open('/tmp/deps.json'))
-items = (d.get('result') or {}).get('deployments') or []
-items = [i for i in items if i.get('versions')]
-items.sort(key=lambda x: x.get('created_on', ''), reverse=True)
-if len(items) >= 2:
-    print(items[1]['versions'][0]['version_id'])
-PY
-)
+          PREV=$(jq -r '[.result.deployments[] | select(.versions and (.versions|length) > 0)] | sort_by(.created_on) | reverse | .[1].versions[0].version_id // empty' /tmp/deps.json)
           if [ -z "$PREV" ]; then
             echo "::error::no previous version found, manual rollback needed"
             exit 1
           fi
           echo "rolling back to $PREV"
-          curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-            "$API/deployments" -d "{\"versions\":[{\"version_id\":\"$PREV\",\"percentage\":100}]}"
+          curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" "$API/deployments" -d "{\"versions\":[{\"version_id\":\"$PREV\",\"percentage\":100}]}"
           echo "::warning::rolled back to $PREV"
 
       - name: Disable auto update until upstream fixes
@@ -78,7 +68,7 @@ PY
             if (t && t.state === 'active') {
               await github.rest.actions.disableWorkflow({
                 owner: context.repo.owner, repo: context.repo.repo, workflow_id: t.id });
-              core.warning('Upstream Sync disabled. zz-recover will re-enable it once upstream has new commits.');
+              core.warning('Upstream Sync disabled. Recover workflow will re-enable it once upstream has new commits.');
             } else {
               core.notice('Upstream Sync not active, nothing to disable.');
             }
