@@ -1,0 +1,47 @@
+name: Recover After Upstream Fix
+
+on:
+  schedule:
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  recover:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Compare upstream and fork head
+        id: upstream
+        run: |
+          UP=$(curl -s https://api.github.com/repos/dreamhunter2333/cloudflare_temp_email/commits/main | python3 -c "import sys,json;print(json.load(sys.stdin)['sha'])")
+          FORK=$(curl -s -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+                 "https://api.github.com/repos/${{ github.repository }}/commits/main" \
+                 | python3 -c "import sys,json;print(json.load(sys.stdin)['sha'])")
+          echo "upstream=$UP"
+          echo "fork=$FORK"
+          if [ "$UP" != "$FORK" ]; then
+            echo "has_new=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_new=false" >> "$GITHUB_OUTPUT"
+            echo "upstream has no new commits, staying disabled"
+          fi
+
+      - name: Re-enable Upstream Sync
+        if: steps.upstream.outputs.has_new == 'true'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const wfs = await github.rest.actions.listRepoWorkflows({
+              owner: context.repo.owner, repo: context.repo.repo });
+            const t = wfs.data.workflows.find(w => w.name === 'Upstream Sync');
+            if (!t) { core.setFailed('Upstream Sync workflow not found'); return; }
+            if (t.state !== 'active') {
+              await github.rest.actions.enableWorkflow({
+                owner: context.repo.owner, repo: context.repo.repo, workflow_id: t.id });
+              core.notice('upstream has new commits - Upstream Sync re-enabled');
+            } else {
+              core.notice('Upstream Sync already active');
+            }
