@@ -16,14 +16,17 @@ jobs:
       - name: Compare upstream and fork head
         id: upstream
         run: |
-          UP=$(curl -s https://api.github.com/repos/dreamhunter2333/cloudflare_temp_email/commits/main | python3 -c "import sys,json;print(json.load(sys.stdin)['sha'])")
-          FORK=$(curl -s -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
-                 "https://api.github.com/repos/${{ github.repository }}/commits/main" \
-                 | python3 -c "import sys,json;print(json.load(sys.stdin)['sha'])")
+          UP=$(git ls-remote https://github.com/dreamhunter2333/cloudflare_temp_email.git refs/heads/main | cut -f1)
+          FORK=$(git ls-remote https://github.com/${{ github.repository }}.git refs/heads/main | cut -f1)
           echo "upstream=$UP"
           echo "fork=$FORK"
+          if [ -z "$UP" ] || [ -z "$FORK" ]; then
+            echo "::error::failed to read commit SHAs"
+            exit 1
+          fi
           if [ "$UP" != "$FORK" ]; then
             echo "has_new=true" >> "$GITHUB_OUTPUT"
+            echo "upstream has new commits"
           else
             echo "has_new=false" >> "$GITHUB_OUTPUT"
             echo "upstream has no new commits, staying disabled"
