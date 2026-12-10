@@ -13,23 +13,28 @@ jobs:
   recover:
     runs-on: ubuntu-latest
     steps:
-      - name: Compare upstream and fork head
+      - name: Check if upstream has commits we do not have
         id: upstream
         run: |
-          UP=$(git ls-remote https://github.com/dreamhunter2333/cloudflare_temp_email.git refs/heads/main | cut -f1)
-          FORK=$(git ls-remote https://github.com/${{ github.repository }}.git refs/heads/main | cut -f1)
-          echo "upstream=$UP"
-          echo "fork=$FORK"
-          if [ -z "$UP" ] || [ -z "$FORK" ]; then
-            echo "::error::failed to read commit SHAs"
+          AUTH="Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}"
+          UP=$(curl -s -H "$AUTH" -H "Accept: application/vnd.github+json" \
+               https://api.github.com/repos/dreamhunter2333/cloudflare_temp_email/commits/main | jq -r '.sha // empty')
+          if [ -z "$UP" ]; then
+            echo "::error::cannot read upstream head"
             exit 1
           fi
-          if [ "$UP" != "$FORK" ]; then
+          CMP=$(curl -s -H "$AUTH" -H "Accept: application/vnd.github+json" \
+               "https://api.github.com/repos/${{ github.repository }}/compare/$UP...main")
+          BEHIND=$(echo "$CMP" | jq -r '.behind_by // 0')
+          AHEAD=$(echo "$CMP" | jq -r '.ahead_by // 0')
+          echo "upstream_sha=$UP"
+          echo "fork_ahead_by=$AHEAD  fork_behind_by=$BEHIND"
+          if [ "$BEHIND" -gt 0 ]; then
             echo "has_new=true" >> "$GITHUB_OUTPUT"
-            echo "upstream has new commits"
+            echo "upstream has $BEHIND commit(s) we do not have - will re-enable"
           else
             echo "has_new=false" >> "$GITHUB_OUTPUT"
-            echo "upstream has no new commits, staying disabled"
+            echo "fork already contains upstream main (behind_by=0), staying disabled"
           fi
 
       - name: Re-enable Upstream Sync
@@ -44,7 +49,7 @@ jobs:
             if (t.state !== 'active') {
               await github.rest.actions.enableWorkflow({
                 owner: context.repo.owner, repo: context.repo.repo, workflow_id: t.id });
-              core.notice('upstream has new commits - Upstream Sync re-enabled');
+              core.notice('upstream is ahead - Upstream Sync re-enabled');
             } else {
               core.notice('Upstream Sync already active');
             }
