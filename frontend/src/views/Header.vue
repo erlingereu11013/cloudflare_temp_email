@@ -1,4 +1,4 @@
-<script setup>
+<script setup lang="ts">
 import { ref, h, computed, onMounted } from 'vue'
 import { useScopedI18n } from '@/i18n/app'
 import { useHead } from '@unhead/vue'
@@ -15,7 +15,7 @@ import { useGlobalState } from '../store'
 import { api } from '../api'
 import { getRouterPathWithLang, hashPassword } from '../utils'
 import { DEFAULT_LOCALE, isSupportedLocale, replaceLocaleInFullPath } from '../i18n/utils'
-import { getLocaleLabel, SUPPORTED_LOCALES } from '../i18n/locale-registry'
+import { getLocaleOptions } from '../i18n/locale-registry'
 import Turnstile from '../components/Turnstile.vue'
 import { NButton, NIcon } from 'naive-ui'
 
@@ -38,7 +38,7 @@ const menuValue = computed(() => {
 });
 
 const cfToken = ref('')
-const turnstileRef = ref(null)
+const turnstileRef = ref<InstanceType<typeof Turnstile> | null>(null)
 
 const authFunc = async () => {
     try {
@@ -50,17 +50,13 @@ const authFunc = async () => {
             })
         });
         location.reload()
-    } catch (error) {
-        message.error(error.message || "error");
+    } catch (error: unknown) {
+        message.error(error instanceof Error ? error.message || "error" : String(error));
         turnstileRef.value?.refresh?.();
     }
 }
 
-const languageOptions = SUPPORTED_LOCALES.map((locale) => ({
-    label: getLocaleLabel(locale),
-    value: locale,
-    key: locale,
-}))
+const languageOptions = getLocaleOptions()
 
 const currentLocaleLabel = computed(() => {
     return languageOptions.find(opt => opt.value === locale.value)?.label || locale.value;
@@ -68,8 +64,8 @@ const currentLocaleLabel = computed(() => {
 
 const { t, locale } = useScopedI18n('views.Header')
 
-const changeLocale = async (lang) => {
-    if (!isSupportedLocale(lang)) {
+const changeLocale = async (lang: string | number) => {
+    if (typeof lang !== 'string' || !isSupportedLocale(lang)) {
         return;
     }
 
