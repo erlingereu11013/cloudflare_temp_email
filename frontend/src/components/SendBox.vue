@@ -415,7 +415,7 @@ onMounted(async () => {
         </n-list>
       </div>
       <n-drawer v-model:show="showMobileDrawer" width="100%" placement="bottom" :trap-focus="false" :block-scroll="false"
-        style="height: 80vh;">
+        height="calc(100% - var(--app-header-height))">
         <n-drawer-content :title="curMail ? curMail.subject : ''" closable>
           <div v-if="curMail" class="tw:space-y-3">
             <div class="tw:box-border tw:rounded-xl tw:border tw:border-border tw:bg-muted/35 tw:px-3.5 tw:py-3 tw:space-y-2">
@@ -463,7 +463,6 @@ onMounted(async () => {
 .overlay {
   width: 100%;
   height: 100%;
-  z-index: 1000;
 }
 
 .sendbox-list-scroll {

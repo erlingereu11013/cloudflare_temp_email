@@ -1,4 +1,4 @@
-import { test, expect, type Locator } from '@playwright/test';
+import { test, expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import {
   FRONTEND_URL,
   WORKER_URL,
@@ -125,6 +125,73 @@ test.describe('Inbox Browser Flow', () => {
       }
     }
   });
+});
+
+async function prepareInboxAndSent(page: Page, request: APIRequestContext, address: string) {
+  const text = 'Long message body\n'.repeat(80);
+  await seedTestMail(request, address, { subject: 'Received message', text });
+  const sent = { version: 'v2', subject: 'Sent message', content: text, to_mail: 'recipient@example.com' };
+  await page.route('**/api/sendbox?*', route => route.fulfill({
+    json: { count: 1, results: [{ id: 1, created_at: '2026-01-01 00:00:00', raw: JSON.stringify(sent) }] },
+  }));
+}
+
+test('selected inbox and sent rows scroll behind the sticky header', async ({ page, request }) => {
+  const mailbox = await createTestAddress(request, 'mail-header');
+  try {
+    await prepareInboxAndSent(page, request, mailbox.address);
+    await page.setViewportSize({ width: 1360, height: 340 });
+    await page.goto(`${FRONTEND_URL}/en/?jwt=${mailbox.jwt}`);
+    for (const list of ['mail', 'sendbox']) {
+      if (list === 'sendbox') await page.getByText('Sent', { exact: true }).click();
+      const selected = page.locator(`.${list}-list-scroll .n-list-item.overlay`);
+      await expect(selected).toBeVisible();
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme });
+        await selected.evaluate(row => row.scrollIntoView({ block: 'start' }));
+        await expect.poll(() => selected.evaluate(row => {
+          const rect = row.getBoundingClientRect();
+          const header = document.querySelector('header')!;
+          const y = header.getBoundingClientRect().bottom / 2;
+          return rect.top < y && rect.bottom > y && header.contains(document.elementFromPoint(rect.left + rect.width / 2, y));
+        })).toBe(true);
+      }
+      await page.evaluate(() => window.scrollTo(0, 0));
+    }
+  } finally {
+    await deleteAddress(request, mailbox.jwt);
+  }
+});
+
+test('mobile inbox and sent drawers fill the space below the site header', async ({ page, request }) => {
+  const mailbox = await createTestAddress(request, 'mail-drawer');
+  try {
+    await prepareInboxAndSent(page, request, mailbox.address);
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.addInitScript(() => localStorage.setItem('preferShowTextMail', 'true'));
+    await page.goto(`${FRONTEND_URL}/en/?jwt=${mailbox.jwt}`);
+
+    const drawer = page.locator('.n-drawer');
+    const checkDrawer = async (subject: string) => {
+      await page.getByRole('listitem').getByText(subject, { exact: true }).click();
+      await expect(drawer.locator('.n-drawer-header__main')).toHaveText(subject);
+      const headerBottom = await page.locator('header').evaluate(el => el.getBoundingClientRect().bottom);
+      await expect.poll(() => drawer.evaluate(el => el.getBoundingClientRect().top)).toBe(headerBottom);
+      expect(await drawer.evaluate(el => el.getBoundingClientRect().bottom)).toBe(page.viewportSize()!.height);
+
+      const body = drawer.locator('.n-drawer-body-content-wrapper');
+      await body.hover();
+      await page.mouse.wheel(0, 300);
+      await expect.poll(() => body.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+      await drawer.locator('.n-drawer-header__close').click();
+      await expect(drawer).toHaveCount(0);
+    };
+    await checkDrawer('Received message');
+    await page.getByText('Sent', { exact: true }).click();
+    await checkDrawer('Sent message');
+  } finally {
+    await deleteAddress(request, mailbox.jwt);
+  }
 });
 
 for (const layout of [
